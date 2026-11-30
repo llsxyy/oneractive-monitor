@@ -1,6 +1,7 @@
 import json, os, requests
 
-BASE = "https://www.oneractive.com"
+US_STORE = os.environ.get("ONER_REGION") == "US"
+BASE = "https://us.oneractive.com" if US_STORE else "https://www.oneractive.com"
 MAX_PRICE = 25   # 只盯低於這個價錢，None 代表不限
 WATCH_SIZES = ["XS", "S", "M", "L"]   # 只盯這些尺寸，[] 代表全部
 KEYWORDS = []  # [] 代表全部商品
@@ -9,7 +10,7 @@ NOTIFY_NEW = True          # 是否通知新品
 
 BOT_TOKEN = os.environ["TG_TOKEN"]
 CHAT_ID = os.environ["TG_CHAT"]
-STATE = "state.json"
+STATE = "state_us.json" if US_STORE else "state.json"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 def fetch_all():
@@ -39,6 +40,8 @@ def send(text):
         post(chunk)
 
 def post(msg):
+    if US_STORE:
+        msg = "【Oner Active 美國】\n" + msg
     r = requests.post(
         f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
         data={"chat_id": CHAT_ID, "text": msg},
@@ -50,6 +53,8 @@ def size_ok(variant_title):
     if not WATCH_SIZES or variant_title == "Default Title":
         return True
     parts = variant_title.split(" / ")
+    if US_STORE:
+        parts = [part.partition(" - ")[0] for part in parts]
     return any(s in parts for s in WATCH_SIZES)
 
 def low_price(p):
@@ -85,6 +90,8 @@ def main():
     prev_stock = state["stock"]
 
     products = fetch_all()
+    if US_STORE and not products:
+        raise ValueError("Oner Active US returned an empty catalog")
     new_stock, new_items, restocks = {}, [], {}
 
     for p in products:
