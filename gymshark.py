@@ -1,20 +1,24 @@
 import json, os, re, time, requests
+import gymshark_uk
 
+UK_STORE = os.environ.get("GYMSHARK_REGION") == "UK"
 BASE = "https://gymsharkusa.myshopify.com"
-SHOP = "https://www.gymshark.com"
+SHOP = gymshark_uk.SHOP if UK_STORE else "https://www.gymshark.com"
 COLLECTION = "last-chance"
-MAX_PRICE = 20                    # 只盯低於這個價錢（美元）
+MAX_PRICE = 20
+CURRENCY = "GBP" if UK_STORE else "USD"
+PRICE_LIMIT_TEXT = f"£{MAX_PRICE}" if UK_STORE else f"${MAX_PRICE}"
 SIZES = {"Womens": ["XS", "S", "M"], "Mens": ["S", "M", "L"]}
 NOTIFY_NEW = True
 NOTIFY_RESTOCK = True
 NEW_ONLY_IF_MY_SIZE = True       # True：新品只在有你的尺寸時才通知
 MAX_ITEMS = 40
-LABEL = "Gymshark 清倉"
+LABEL = "Gymshark 英國清倉" if UK_STORE else "Gymshark 清倉"
 GENDER_NAME = {"Womens": "女", "Mens": "男"}
 
 BOT_TOKEN = os.environ.get("TG_TOKEN_2") or os.environ["TG_TOKEN"]
 CHAT_ID = os.environ["TG_CHAT"]
-STATE = "state_gymshark.json"
+STATE = "state_gymshark_uk.json" if UK_STORE else "state_gymshark.json"
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 ACC_RE = re.compile(
     r"\b(holdall|duffel|duffle|backpack|tote|bottle|shaker|socks?|caps?|beanie|gloves?|straps?|belt|towel|bags?)\b",
@@ -73,10 +77,10 @@ def best_price(p):
     return best
 
 def info_text(best):
-    s = f"USD {best[0]:.2f}"
+    s = f"{CURRENCY} {best[0]:.2f}"
     try:
         if best[1]:
-            s += f"（原價 USD {float(best[1]):.2f}）"
+            s += f"（原價 {CURRENCY} {float(best[1]):.2f}）"
     except (TypeError, ValueError):
         pass
     return s
@@ -137,9 +141,10 @@ def main():
     state = {"seen": [], "stock": {}} if first_run else json.load(open(STATE))
     seen = set(state["seen"])
     prev_stock = state["stock"]
-    new_stock = {}
+    # The UK storefront can omit a product from the listing while it is sold out.
+    new_stock = prev_stock.copy() if UK_STORE else {}
 
-    products = fetch_all()
+    products = gymshark_uk.fetch_all(MAX_PRICE) if UK_STORE else fetch_all()
     if not products:
         raise SystemExit("沒有抓到任何商品，這次略過。")
 
@@ -187,14 +192,14 @@ def main():
 
     lines = []
     if restocks:
-        lines.append(f"【{LABEL}】補貨 {len(restocks)} 件（低於 ${MAX_PRICE}）\n")
+        lines.append(f"【{LABEL}】補貨 {len(restocks)} 件（低於 {PRICE_LIMIT_TEXT}）\n")
         for i, ((g, title, info, url), sizes) in enumerate(restocks.items()):
             if i >= MAX_ITEMS:
                 lines.append(f"…另有 {len(restocks) - MAX_ITEMS} 件")
                 break
             lines.append(f"[{g}] {title}\n{info}\n尺寸：{', '.join(sizes)}\n{url}\n")
     if new_items:
-        lines.append(f"【{LABEL}】新品 {len(new_items)} 件（低於 ${MAX_PRICE}）\n")
+        lines.append(f"【{LABEL}】新品 {len(new_items)} 件（低於 {PRICE_LIMIT_TEXT}）\n")
         for i, (g, title, info, sizes, url) in enumerate(new_items):
             if i >= MAX_ITEMS:
                 lines.append(f"…另有 {len(new_items) - MAX_ITEMS} 件")
@@ -203,8 +208,11 @@ def main():
     if lines:
         send("\n".join(lines))
 
-    json.dump({"seen": sorted(seen), "stock": new_stock}, open(STATE, "w"))
-    print(f"完成。非配件 {n_rel} 件，低於 ${MAX_PRICE} 的 {n_cheap} 件，排除配件 {n_acc} 件。補貨 {len(restocks)} 件，新品 {len(new_items)} 件。")
+    with open(STATE + ".tmp", "w") as state_file:
+        json.dump({"seen": sorted(seen), "stock": new_stock}, state_file)
+    os.replace(STATE + ".tmp", STATE)
+    prefix = "Gymshark UK " if UK_STORE else ""
+    print(f"{prefix}完成。非配件 {n_rel} 件，低於 {PRICE_LIMIT_TEXT} 的 {n_cheap} 件，排除配件 {n_acc} 件。補貨 {len(restocks)} 件，新品 {len(new_items)} 件。")
     if first_run and acc_sample:
         print("被排除的配件範例：", acc_sample)
 

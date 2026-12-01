@@ -31,12 +31,15 @@ jobs:
             i=$((i+1))
             echo "== round $i =="
             START=$(date +%s)
+            GYMSHARK_REGION=UK python gymshark.py &
+            uk_pid=$!
             python monitor.py || true
             ONER_REGION=US python monitor.py || echo "::warning::Oner Active US check failed"
             python monitor_uk.py || true
             python gymshark.py || true
             python gymshark_ca.py || true
             python gymshark_au.py || true
+            wait "$uk_pid" || echo "::warning::Gymshark UK check failed"
             ELAPSED=$(( $(date +%s) - START ))
             REMAIN=$(( 60 - ELAPSED ))
             if [ "$REMAIN" -gt 0 ] && [ "$(date +%s)" -lt "$END" ]; then
