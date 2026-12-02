@@ -14,20 +14,31 @@ PAGE_DATA = re.compile(
 )
 
 
-def read_page(session, page):
-    response = session.get(COLLECTION_URL, params={"page": page} if page else None, timeout=30)
+def read_page(session, gender, page):
+    response = session.get(
+        f"{COLLECTION_URL}/{gender}", params={"page": page} if page else None, timeout=30
+    )
     response.raise_for_status()
     match = PAGE_DATA.search(response.text)
     if not match:
         raise ValueError("Gymshark UK collection page contains no catalog data")
     data = json.loads(match.group(1))
-    if data["locale"] != "en-GB" or data["query"]["collectionSlug"] != "last-chance":
-        raise ValueError("Expected the UK Last Chance collection")
+    query = data["query"]
+    if (data["locale"], query["collectionSlug"], query.get("genderSlug")) != (
+        "en-GB", "last-chance", [gender]
+    ):
+        raise ValueError(f"Expected the {gender} UK Last Chance collection")
     return data["props"]["pageProps"]["ssrQuery"]
 
 
 def as_product(hit, max_price):
-    division = hit["type"].split(">")[1].strip()
+    category = hit.get("type")
+    if not isinstance(category, str):
+        return None
+    parts = [part.strip() for part in category.split(">")]
+    division = parts[1] if len(parts) > 1 else parts[0]
+    if not division or (len(parts) == 1 and division.lower() not in {"apparel", "accessories"}):
+        return None
     genders = hit["gender"]
     tags = [name for key, name in (("f", "Womens"), ("m", "Mens")) if key in genders]
     tags.append(f"division:{division}")
@@ -57,26 +68,41 @@ def as_product(hit, max_price):
     }
 
 
+def listing_hits(session, gender):
+    page = 0
+    while True:
+        result = read_page(session, gender, page)
+        total, count, size = result["nbHits"], result["nbPages"], result["hitsPerPage"]
+        hits = result["hits"]
+        if result["page"] != page or total < 0 or count < 0 or size <= 0 or (total > 0 and count == 0):
+            raise ValueError(f"Invalid Gymshark UK {gender} pagination on page {page}")
+        missing_page = not hits and total > 0 and (page == 0 or page + 1 < count)
+        if not isinstance(hits, list) or len(hits) > size or missing_page:
+            raise ValueError(f"Invalid Gymshark UK {gender} results on page {page}")
+        yield from hits
+        # Pages are refreshed independently. Follow the latest page count.
+        if page + 1 >= count:
+            if total > page * size + len(hits):
+                print(f"Gymshark UK {gender}: scanned all {count} published pages "
+                      f"for {total} reported results")
+            return
+        page += 1
+        time.sleep(0.5)
+
+
 def fetch_all(max_price=20):
     products = {}
+    unclassified = set()
     with requests.Session() as session:
-        result = read_page(session, 0)
-        total, page_count, page_size = result["nbHits"], result["nbPages"], result["hitsPerPage"]
-        if total <= 0 or page_size <= 0 or page_count != math.ceil(total / page_size):
-            raise ValueError("Gymshark UK is not offering the complete collection")
-        for page in range(page_count):
-            if page:
-                time.sleep(0.5)
-                result = read_page(session, page)
-            if (result["page"], result["nbHits"], result["nbPages"], result["hitsPerPage"]) != (
-                page, total, page_count, page_size
-            ):
-                raise ValueError("Gymshark UK pagination changed during the scan")
-            hits = result["hits"]
-            if len(hits) != min(page_size, total - page * page_size):
-                raise ValueError(f"Incomplete Gymshark UK collection page {page}")
-            for hit in hits:
-                products[hit["id"]] = as_product(hit, max_price)
-    if len(products) != total:
-        raise ValueError("Gymshark UK collection returned duplicate or missing products")
+        # The two public listings have separate result limits and can share unisex products.
+        for gender in ("mens", "womens"):
+            for hit in listing_hits(session, gender):
+                product = as_product(hit, max_price)
+                if product is None:
+                    unclassified.add(hit["id"])
+                else:
+                    products[product["id"]] = product
+    skipped = len(unclassified - products.keys())
+    if skipped:
+        print(f"Gymshark UK skipped {skipped} products with no usable category")
     return list(products.values())
